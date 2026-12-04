@@ -3,12 +3,16 @@ clc
 close all
 
 % Select solution method
-flag = 0
+flag = 4
 
 eps0 = 8.8541878188e-12;
 
 % Number of divisions per side
-N = 100
+N = 2000
+
+if flag ~= 4 & N >= 200
+    error("Switch to method 4 or reduce N")
+end
 
 % Coordinates of all segments
 [I, J] = ndgrid(1:N, 1:N);
@@ -37,8 +41,11 @@ reshape(map, N, N);
 % Linear transformation for mapping symmetric densities onto full plate
 R = sparse(1:N^2, map, 1, N^2, k);
 
+
 % Reduced potential matrix
-Pr = zeros(k, k);
+if flag ~= 4
+    Pr = zeros(k, k);
+end
 
 % Width and voltage
 w = 0.01
@@ -60,7 +67,7 @@ L = zeros(N, N);
 assembly_timer = tic;
 
 % Lookup table used
-if flag == 1 || flag == 2 || flag == 3
+if flag == 1 || flag == 2 || flag == 3 || flag == 4
 
     % Loop over all distances
     for a = 1:N   
@@ -198,50 +205,62 @@ if flag == 0
     end
 end
 
-% Construct block ciculant with ciculant blocks matrix
-L_BCCB = [L; zeros(N,1); L(:, N:-1:2)];
-L_BCCB = [L_BCCB; zeros(1,N); L(N-1:2, :)];
-
-L_hat = fft2(L_BCCB);
-
-S = reshape(R*sigma_r, N, N);
-
-S_hat = fft2(S, 2*N, 2*N);
-
-Y = real(ifft2(L_hat .* S_hat));
-
-Y = Y(1:N, 1:N);
-
-Y = Y(:);
-
-
-
-
 
 % End assembly timer
 t_assembly = toc(assembly_timer)
 
-% Size of coefficient matrix
-info = whos('Pr');
-matrix_bytes = info.bytes;
 
-% Reduced voltage matrix
-Vr = V0 * ones(k, 1);
+if flag ~= 4
+    % Size of coefficient matrix
+    info = whos('Pr');
+    matrix_bytes = info.bytes;
+end
 
 % Start timer for capacitance solve
 solve_timer = tic;
 
-% Compute charge density
-sigma_r = Pr \ Vr;
+% Reduced voltage matrix
+Vr = V0 * ones(k, 1);
+
+if flag ~= 4
+
+    sigma_r = Pr \ Vr;
+
+end
+
+if flag == 4
+
+    % Construct the generating kernel of the BCCB embedding
+    BCCB = [L, zeros(N,1), L(:, N:-1:2)];
+    BCCB = [BCCB; zeros(1,2*N); BCCB(N:-1:2,:)];
+
+    % Precompute the eigenvalues of the BCCB matrix
+    L_hat = fft2(BCCB);
+
+    % Index of representatives
+    idx = sub2ind([N,N], representatives(:,1), representatives(:,2));
+
+    % FFT function for matrix multiplication acceleration
+    fft_mult = @(x) fft_mvm(x, L_hat, N, R, idx);
+
+    % Solve linear system with GMRES
+    [sigma_r, solver_flag, relres, iter] = gmres(fft_mult, Vr, 30, 1e-8, 100);
+
+    % Interaction operator storage
+    info = whos('L_hat');
+    matrix_bytes = info.bytes;
+
+end
+
+% Compute Capacitance
+Q = h^2 * (multiplicity.' * sigma_r);
+
+cap = Q / V0;
 
 % End solve timer
 t_solve = toc(solve_timer);
 
-% Compute capacitance
-capacitance = dA * (multiplicity.' * sigma_r) / V0
-
-% Create full charge density matrix for plotting
-sigma = reshape(sigma_r(map), N, N);
+sigma = reshape(R*sigma_r, N, N);
 
 figure
 surf(sigma)
@@ -261,5 +280,23 @@ fprintf('Method: %d\n', flag);
 fprintf('Assembly time: %.6f s\n', t_assembly);
 fprintf('Solve time: %.6f s\n', t_solve);
 fprintf('Matrix storage: %.4f MB\n', matrix_bytes/1e6);
-fprintf('Capacitance: %.8e F\n', capacitance);
+fprintf('Capacitance: %.8e F\n', cap);
+
+function y = fft_mvm(s, L_hat, N, R, idx)
+
+    S = reshape(R*s, N, N);
+
+    % Compute the eigenvalues of the charge density matrix
+    S_hat = fft2(S, 2*N, 2*N);
+
+    % Multiply lookup table by charge density matrix
+    Y = real(ifft2(L_hat .* S_hat));
+
+    % Take first N values
+    Y = Y(1:N, 1:N);
+
+    % Convert to column vector
+    y = Y(idx);
+
+end
 
